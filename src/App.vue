@@ -1,11 +1,20 @@
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { initialLinesData } from './data/lines';
-import { useTimetable } from './composables/useTimetable';
+import StopPicker from './components/StopPicker.vue';
+import RouteStopSelector from './components/RouteStopSelector.vue';
+import PetitionEasterEgg from './components/PetitionEasterEgg.vue';
+import {
+  useTimetable,
+  detectDayTypeFromDate,
+} from './composables/useTimetable';
 
 const {
   lines,
   operatorName,
+  selectedDate,
+  isTimetableValidForDate,
+  resetToToday,
   selectedLineId,
   selectedDirectionId,
   selectedDayType,
@@ -15,22 +24,72 @@ const {
   directions,
   currentDirection,
   availableDays,
-  filteredStops,
   currentStop,
   currentTimetable,
-  stopDepartures,
   departuresByHour,
 } = useTimetable();
 
 const activeTab = ref('search'); // 'search' | 'timetable'
 const viewMode = ref('stop'); // 'stop' | 'all'
 
+// Motyw: 'auto' | 'light' | 'dark'
+const THEME_STORAGE_KEY = 'iwan_trans_theme_mode';
+const themeMode = ref('auto');
+const systemPrefersDark = ref(false);
+let mediaQuery = null;
+
+function handleSystemThemeChange(e) {
+  systemPrefersDark.value = e.matches;
+}
+
+onMounted(() => {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark' || saved === 'auto') {
+      themeMode.value = saved;
+    }
+  } catch {
+    // brak dostępu do localStorage
+  }
+
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    systemPrefersDark.value = mediaQuery.matches;
+    mediaQuery.addEventListener('change', handleSystemThemeChange);
+  }
+});
+
+onUnmounted(() => {
+  if (mediaQuery) {
+    mediaQuery.removeEventListener('change', handleSystemThemeChange);
+  }
+});
+
+watch(themeMode, (mode) => {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, mode);
+  } catch {
+    // brak dostępu do localStorage
+  }
+});
+
+const isDarkTheme = computed(() => {
+  if (themeMode.value === 'dark') return true;
+  if (themeMode.value === 'light') return false;
+  return systemPrefersDark.value;
+});
+
 // Wyszukiwarka połączeń między przystankami
 const searchLineFilter = ref('ALL');
-const searchDayType = ref('weekdays');
+const searchDayType = ref(detectDayTypeFromDate(selectedDate.value));
 const afterTime = ref('');
 const fromStop = ref('');
 const toStop = ref('');
+
+// Synchronizacja dnia tygodnia w wyszukiwarce przy zmianie daty
+watch(selectedDate, (newDate) => {
+  searchDayType.value = detectDayTypeFromDate(newDate);
+});
 
 function timeToMinutes(timeStr) {
   if (!timeStr || typeof timeStr !== 'string') return null;
@@ -52,7 +111,10 @@ const allUniqueStops = computed(() => {
   const names = new Set();
   for (const entry of lines.value) {
     const line = entry.line;
-    if (searchLineFilter.value !== 'ALL' && line.id !== searchLineFilter.value) {
+    if (
+      searchLineFilter.value !== 'ALL' &&
+      line.id !== searchLineFilter.value
+    ) {
       continue;
     }
     for (const dir of line.directions ?? []) {
@@ -78,9 +140,11 @@ watch(
         : stops[0];
     }
     if (!stops.includes(toStop.value) || toStop.value === fromStop.value) {
-      toStop.value = stops.includes('Michałowice P&R') && fromStop.value !== 'Michałowice P&R'
-        ? 'Michałowice P&R'
-        : stops.find((s) => s !== fromStop.value) || '';
+      toStop.value =
+        stops.includes('Michałowice P&R') &&
+        fromStop.value !== 'Michałowice P&R'
+          ? 'Michałowice P&R'
+          : stops.find((s) => s !== fromStop.value) || '';
     }
   },
   { immediate: true }
@@ -101,7 +165,10 @@ const foundConnections = computed(() => {
 
   for (const entry of lines.value) {
     const line = entry.line;
-    if (searchLineFilter.value !== 'ALL' && line.id !== searchLineFilter.value) {
+    if (
+      searchLineFilter.value !== 'ALL' &&
+      line.id !== searchLineFilter.value
+    ) {
       continue;
     }
 
@@ -143,277 +210,405 @@ const foundConnections = computed(() => {
 </script>
 
 <template>
-  <main class="app">
-    <header class="header">
-      <div>
-        <p class="operator">{{ operatorName || 'Transport Publiczny Gminy Iwanowice' }}</p>
-        <h1>Linie L1–L3</h1>
-      </div>
+  <div class="theme-root" :class="{ 'theme-dark': isDarkTheme }">
+    <main class="app">
+      <header class="header">
+        <div>
+          <p class="operator">
+            {{ operatorName || 'Transport Publiczny Gminy Iwanowice' }}
+          </p>
+          <h1>Linie L1–L3</h1>
+        </div>
 
-      <nav class="main-tabs">
-        <button
-          type="button"
-          class="btn"
-          :class="{ active: activeTab === 'search' }"
-          @click="activeTab = 'search'"
-        >
-          Wyszukiwarka połączeń
-        </button>
-        <button
-          type="button"
-          class="btn"
-          :class="{ active: activeTab === 'timetable' }"
-          @click="activeTab = 'timetable'"
-        >
-          Rozkłady jazdy
-        </button>
-      </nav>
-    </header>
-
-    <!-- WYSZUKIWARKA POŁĄCZEŃ -->
-    <section v-if="activeTab === 'search'" class="panel">
-      <div class="grid-3">
-        <label class="field">
-          <span>Linia</span>
-          <select v-model="searchLineFilter">
-            <option value="ALL">Wszystkie (L1–L3)</option>
-            <option v-for="entry in initialLinesData" :key="entry.line.id" :value="entry.line.id">
-              {{ entry.line.number }} — {{ entry.line.name }}
-            </option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Dzień tygodnia</span>
-          <select v-model="searchDayType">
-            <option value="weekdays">Poniedziałek–piątek</option>
-            <option value="saturday">Sobota</option>
-            <option value="sunday_holidays">Niedziele i święta</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Od godziny</span>
-          <input v-model="afterTime" type="time" />
-        </label>
-      </div>
-
-      <div class="route-grid">
-        <label class="field">
-          <span>Przystanek początkowy</span>
-          <select v-model="fromStop">
-            <option v-for="stop in allUniqueStops" :key="`from-${stop}`" :value="stop">
-              {{ stop }}
-            </option>
-          </select>
-        </label>
-
-        <button type="button" class="btn swap-btn" @click="swapSearchStops" title="Zamień kierunek">
-          ⇄
-        </button>
-
-        <label class="field">
-          <span>Przystanek docelowy</span>
-          <select v-model="toStop">
-            <option v-for="stop in allUniqueStops" :key="`to-${stop}`" :value="stop">
-              {{ stop }}
-            </option>
-          </select>
-        </label>
-      </div>
-
-      <div class="results-head">
-        <h2>Połączenia ({{ foundConnections.length }})</h2>
-        <span v-if="fromStop && toStop" class="muted">{{ fromStop }} → {{ toStop }}</span>
-      </div>
-
-      <p v-if="!fromStop || !toStop || fromStop === toStop" class="empty">
-        Wybierz dwa różne przystanki, aby zobaczyć bezpośrednie kursy.
-      </p>
-      <p v-else-if="!foundConnections.length" class="empty">
-        Brak bezpośrednich połączeń dla wybranych ustawień.
-      </p>
-
-      <div v-else class="connections-list">
-        <article v-for="conn in foundConnections" :key="conn.id" class="conn-card">
-          <div class="conn-top">
-            <span class="badge">Linia {{ conn.lineNumber }}</span>
-            <strong class="conn-times">{{ conn.departureTime }} → {{ conn.arrivalTime }}</strong>
-            <span class="muted">{{ conn.duration }} • {{ conn.stopsCount }} przyst.</span>
+        <div class="header-controls">
+          <div class="theme-switch" role="group" aria-label="Motyw kolorystyczny">
+            <button
+              type="button"
+              class="btn small"
+              :class="{ active: themeMode === 'light' }"
+              @click="themeMode = 'light'"
+            >
+              Dzień
+            </button>
+            <button
+              type="button"
+              class="btn small"
+              :class="{ active: themeMode === 'dark' }"
+              @click="themeMode = 'dark'"
+            >
+              Noc
+            </button>
+            <button
+              type="button"
+              class="btn small"
+              :class="{ active: themeMode === 'auto' }"
+              @click="themeMode = 'auto'"
+            >
+              Auto
+            </button>
           </div>
-          <p class="conn-meta">{{ conn.directionName }} • Kurs nr {{ conn.courseNumber }}</p>
-        </article>
-      </div>
-    </section>
 
-    <!-- ROZKŁADY JAZDY -->
-    <template v-else>
-      <section class="panel">
-        <h2 class="panel-title">1. Wybierz linię</h2>
-        <div class="btn-group">
-          <button
-            v-for="entry in lines"
-            :key="entry.line.id"
-            type="button"
-            class="btn"
-            :class="{ active: entry.line.id === selectedLineId }"
-            @click="selectedLineId = entry.line.id"
-          >
-            <strong>{{ entry.line.number }}</strong>
-            <span>{{ entry.line.name }}</span>
+          <nav class="main-tabs">
+            <button
+              type="button"
+              class="btn"
+              :class="{ active: activeTab === 'search' }"
+              @click="activeTab = 'search'"
+            >
+              Wyszukiwarka połączeń
+            </button>
+            <button
+              type="button"
+              class="btn"
+              :class="{ active: activeTab === 'timetable' }"
+              @click="activeTab = 'timetable'"
+            >
+              Rozkłady jazdy
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      <!-- Pasek daty -->
+      <section class="panel date-panel">
+        <div class="date-bar">
+          <label class="field inline-field">
+            <span>Data</span>
+            <input v-model="selectedDate" type="date" />
+          </label>
+          <button type="button" class="btn small" @click="resetToToday">
+            Dziś
           </button>
+          <span class="muted">
+            Wykryty typ dnia:
+            <strong>
+              {{
+                detectDayTypeFromDate(selectedDate) === 'sunday_holidays'
+                  ? 'Niedziele i święta'
+                  : detectDayTypeFromDate(selectedDate) === 'saturday'
+                    ? 'Sobota'
+                    : 'Poniedziałek–piątek'
+              }}
+            </strong>
+          </span>
         </div>
+
+        <p
+          v-if="currentLine?.valid_from && !isTimetableValidForDate"
+          class="warning"
+        >
+          Uwaga: wybrana data jest wcześniejsza niż data obowiązywania rozkładu
+          linii {{ currentLine.number }} ({{ currentLine.valid_from }}).
+        </p>
       </section>
 
-      <section v-if="currentDirection" class="panel grid-2">
-        <div>
-          <h2 class="panel-title">2. Kierunek</h2>
-          <div class="btn-group">
-            <button
-              v-for="dir in directions"
-              :key="dir.id"
-              type="button"
-              class="btn"
-              :class="{ active: dir.id === selectedDirectionId }"
-              @click="selectedDirectionId = dir.id"
-            >
-              {{ dir.name }}
-            </button>
-          </div>
-        </div>
-
-        <div>
-          <h2 class="panel-title">3. Dzień tygodnia</h2>
-          <div class="btn-group">
-            <button
-              v-for="day in availableDays"
-              :key="day.key"
-              type="button"
-              class="btn"
-              :class="{ active: day.key === selectedDayType }"
-              @click="selectedDayType = day.key"
-            >
-              {{ day.label }} ({{ day.tripsCount }})
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section v-if="currentDirection" class="panel grid-main">
-        <aside class="stops-box">
-          <h2 class="panel-title">4. Przystanek</h2>
-          <input
-            v-model="stopSearch"
-            type="search"
-            class="search-input"
-            placeholder="Szukaj przystanku..."
-          />
-          <ul class="stop-list">
-            <li v-for="stop in filteredStops" :key="stop.id">
-              <button
-                type="button"
-                class="stop-btn"
-                :class="{ active: currentStop?.id === stop.id }"
-                @click="selectedStopId = stop.id"
+      <!-- WYSZUKIWARKA POŁĄCZEŃ -->
+      <section v-if="activeTab === 'search'" class="panel">
+        <div class="grid-3">
+          <label class="field">
+            <span>Linia</span>
+            <select v-model="searchLineFilter">
+              <option value="ALL">Wszystkie (L1–L3)</option>
+              <option
+                v-for="entry in initialLinesData"
+                :key="entry.line.id"
+                :value="entry.line.id"
               >
-                <span class="stop-order">{{ stop.id }}.</span>
-                <span>{{ stop.name }}</span>
-              </button>
-            </li>
-            <li v-if="!filteredStops.length" class="empty">
-              Brak przystanków pasujących do filtra.
-            </li>
-          </ul>
-        </aside>
+                {{ entry.line.number }} — {{ entry.line.name }}
+              </option>
+            </select>
+          </label>
 
-        <div class="timetable-box">
-          <div class="timetable-header">
-            <div>
-              <h2 class="panel-title">
-                {{ viewMode === 'stop' ? currentStop?.name : currentDirection.name }}
-              </h2>
-              <p class="subtitle">
-                Linia {{ currentLine?.number }} • {{ currentDirection.name }} •
-                {{ currentTimetable?.name }}
-              </p>
+          <label class="field">
+            <span>Dzień tygodnia</span>
+            <select v-model="searchDayType">
+              <option value="weekdays">Poniedziałek–piątek</option>
+              <option value="saturday">Sobota</option>
+              <option value="sunday_holidays">Niedziele i święta</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Od godziny</span>
+            <input v-model="afterTime" type="time" />
+          </label>
+        </div>
+
+        <RouteStopSelector
+          :stops="allUniqueStops"
+          v-model:from-stop="fromStop"
+          v-model:to-stop="toStop"
+          @swap="swapSearchStops"
+        />
+
+        <div class="results-head">
+          <h2>Połączenia ({{ foundConnections.length }})</h2>
+          <span v-if="fromStop && toStop" class="muted">
+            {{ fromStop }} → {{ toStop }}
+          </span>
+        </div>
+
+        <p
+          v-if="!fromStop || !toStop || fromStop === toStop"
+          class="empty"
+        >
+          Wybierz dwa różne przystanki, aby zobaczyć bezpośrednie kursy.
+        </p>
+
+        <PetitionEasterEgg
+          v-else-if="!foundConnections.length"
+          :from-stop="fromStop"
+          :to-stop="toStop"
+          :after-time="afterTime"
+          :selected-date="selectedDate"
+          :line-filter="searchLineFilter"
+        />
+
+        <div v-else class="connections-list">
+          <article
+            v-for="conn in foundConnections"
+            :key="conn.id"
+            class="conn-card"
+          >
+            <div class="conn-top">
+              <span class="badge">Linia {{ conn.lineNumber }}</span>
+              <strong class="conn-times">
+                {{ conn.departureTime }} → {{ conn.arrivalTime }}
+              </strong>
+              <span class="muted">
+                {{ conn.duration }} • {{ conn.stopsCount }} przyst.
+              </span>
             </div>
+            <p class="conn-meta">
+              {{ conn.directionName }} • Kurs nr {{ conn.courseNumber }}
+            </p>
+          </article>
+        </div>
+      </section>
 
+      <!-- ROZKŁADY JAZDY -->
+      <template v-else>
+        <section class="panel">
+          <h2 class="panel-title">1. Wybierz linię</h2>
+          <div class="btn-group">
+            <button
+              v-for="entry in lines"
+              :key="entry.line.id"
+              type="button"
+              class="btn"
+              :class="{ active: entry.line.id === selectedLineId }"
+              @click="selectedLineId = entry.line.id"
+            >
+              <strong>{{ entry.line.number }}</strong>
+              <span>{{ entry.line.name }}</span>
+            </button>
+          </div>
+        </section>
+
+        <section v-if="currentDirection" class="panel grid-2">
+          <div>
+            <h2 class="panel-title">2. Kierunek</h2>
             <div class="btn-group">
               <button
+                v-for="dir in directions"
+                :key="dir.id"
                 type="button"
-                class="btn small"
-                :class="{ active: viewMode === 'stop' }"
-                @click="viewMode = 'stop'"
+                class="btn"
+                :class="{ active: dir.id === selectedDirectionId }"
+                @click="selectedDirectionId = dir.id"
               >
-                Przystanek
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                :class="{ active: viewMode === 'all' }"
-                @click="viewMode = 'all'"
-              >
-                Pełna trasa
+                {{ dir.name }}
               </button>
             </div>
           </div>
 
-          <div v-if="viewMode === 'stop'">
-            <div v-if="departuresByHour.length" class="hours-list">
-              <div v-for="row in departuresByHour" :key="row.hour" class="hour-row">
-                <div class="hour-label">{{ row.hour }}:00</div>
-                <div class="minute-badges">
-                  <span
-                    v-for="dep in row.items"
-                    :key="dep.tripId"
-                    class="time-badge"
-                    :title="`Kurs nr ${dep.courseNumber}`"
-                  >
-                    {{ dep.time }}
+          <div>
+            <h2 class="panel-title">3. Dzień tygodnia</h2>
+            <div class="btn-group">
+              <button
+                v-for="day in availableDays"
+                :key="day.key"
+                type="button"
+                class="btn"
+                :class="{ active: day.key === selectedDayType }"
+                @click="selectedDayType = day.key"
+              >
+                {{ day.label }} ({{ day.tripsCount }})
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section v-if="currentDirection" class="panel grid-main">
+          <aside class="stops-box">
+            <h2 class="panel-title">4. Przystanek</h2>
+            <StopPicker
+              :stops="currentDirection.stops ?? []"
+              v-model="selectedStopId"
+              v-model:search-query="stopSearch"
+            />
+          </aside>
+
+          <div class="timetable-box">
+            <div class="timetable-header">
+              <div>
+                <h2 class="panel-title">
+                  {{
+                    viewMode === 'stop'
+                      ? currentStop?.name
+                      : currentDirection.name
+                  }}
+                </h2>
+                <p class="subtitle">
+                  Linia {{ currentLine?.number }} • {{ currentDirection.name }} •
+                  {{ currentTimetable?.name }}
+                  <span v-if="currentLine?.valid_from">
+                    • od {{ currentLine.valid_from }}
                   </span>
-                </div>
+                </p>
+              </div>
+
+              <div class="btn-group">
+                <button
+                  type="button"
+                  class="btn small"
+                  :class="{ active: viewMode === 'stop' }"
+                  @click="viewMode = 'stop'"
+                >
+                  Przystanek
+                </button>
+                <button
+                  type="button"
+                  class="btn small"
+                  :class="{ active: viewMode === 'all' }"
+                  @click="viewMode = 'all'"
+                >
+                  Pełna trasa
+                </button>
               </div>
             </div>
-            <p v-else class="empty">Brak kursów w wybranym dniu.</p>
-          </div>
 
-          <div v-else class="table-wrap">
-            <table class="full-table">
-              <thead>
-                <tr>
-                  <th>Przystanek</th>
-                  <th v-for="trip in currentTimetable?.trips ?? []" :key="trip.id">
-                    #{{ trip.course_number }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="(stop, stopIdx) in currentDirection.stops"
-                  :key="stop.id"
-                  :class="{ 'highlighted-stop': stop.id === currentStop?.id }"
+            <div v-if="viewMode === 'stop'">
+              <div v-if="departuresByHour.length" class="hours-list">
+                <div
+                  v-for="row in departuresByHour"
+                  :key="row.hour"
+                  class="hour-row"
                 >
-                  <td><strong>{{ stop.id }}.</strong> {{ stop.name }}</td>
-                  <td v-for="trip in currentTimetable?.trips ?? []" :key="trip.id">
-                    {{ trip.times[stopIdx] ?? '—' }}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                  <div class="hour-label">{{ row.hour }}:00</div>
+                  <div class="minute-badges">
+                    <span
+                      v-for="dep in row.items"
+                      :key="dep.tripId"
+                      class="time-badge"
+                      :title="`Kurs nr ${dep.courseNumber}`"
+                    >
+                      {{ dep.time }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <p v-else class="empty">Brak kursów w wybranym dniu.</p>
+            </div>
+
+            <div v-else class="table-wrap">
+              <table class="full-table">
+                <thead>
+                  <tr>
+                    <th>Przystanek</th>
+                    <th
+                      v-for="trip in currentTimetable?.trips ?? []"
+                      :key="trip.id"
+                    >
+                      #{{ trip.course_number }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="(stop, stopIdx) in currentDirection.stops"
+                    :key="stop.id"
+                    :class="{
+                      'highlighted-stop': stop.id === currentStop?.id,
+                    }"
+                  >
+                    <td>
+                      <strong>{{ stop.id }}.</strong> {{ stop.name }}
+                    </td>
+                    <td
+                      v-for="trip in currentTimetable?.trips ?? []"
+                      :key="trip.id"
+                    >
+                      {{ trip.times[stopIdx] ?? '—' }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      </section>
-    </template>
-  </main>
+        </section>
+      </template>
+    </main>
+  </div>
 </template>
 
 <style scoped>
+.theme-root {
+  --bg-page: #f1f5f9;
+  --bg-panel: #ffffff;
+  --bg-subtle: #f8fafc;
+  --bg-hover: #f1f5f9;
+  --bg-active-stop: #eff6ff;
+  --border-color: #e2e8f0;
+  --border-control: #cbd5e1;
+  --border-active-stop: #93c5fd;
+  --text-primary: #0f172a;
+  --text-body: #1e293b;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-bg: #0f172a;
+  --accent-text: #ffffff;
+  --accent-stop-text: #1d4ed8;
+  --badge-bg: #e0e7ff;
+  --badge-text: #3730a3;
+  --warning-bg: #fef3c7;
+  --warning-border: #f59e0b;
+  --warning-text: #92400e;
+
+  min-height: 100vh;
+  background: var(--bg-page);
+  color: var(--text-body);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.theme-root.theme-dark {
+  --bg-page: #090d16;
+  --bg-panel: #111827;
+  --bg-subtle: #182234;
+  --bg-hover: #1e293b;
+  --bg-active-stop: #172554;
+  --border-color: #1f2937;
+  --border-control: #334155;
+  --border-active-stop: #3b82f6;
+  --text-primary: #f8fafc;
+  --text-body: #e2e8f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-bg: #3b82f6;
+  --accent-text: #ffffff;
+  --accent-stop-text: #93c5fd;
+  --badge-bg: #1e1b4b;
+  --badge-text: #c7d2fe;
+  --warning-bg: #451a03;
+  --warning-border: #d97706;
+  --warning-text: #fde68a;
+}
+
 .app {
   max-width: 1200px;
   margin: 0 auto;
   padding: 24px 16px 48px;
   font-family: system-ui, -apple-system, sans-serif;
-  color: #1e293b;
 }
 
 .header {
@@ -425,40 +620,77 @@ const foundConnections = computed(() => {
   margin-bottom: 20px;
 }
 
+.header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.theme-switch,
 .main-tabs {
   display: flex;
-  gap: 8px;
+  gap: 6px;
 }
 
 .operator {
   margin: 0 0 4px;
   font-size: 0.875rem;
-  color: #64748b;
+  color: var(--text-muted);
 }
 
 h1 {
   margin: 0;
   font-size: 1.75rem;
+  color: var(--text-primary);
 }
 
 .panel {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
   border-radius: 12px;
   padding: 16px;
   margin-bottom: 16px;
 }
 
+.date-panel {
+  padding: 12px 16px;
+}
+
+.date-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.inline-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.warning {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+  font-size: 0.875rem;
+}
+
 .panel-title {
   margin: 0 0 10px;
   font-size: 1rem;
+  color: var(--text-primary);
 }
 
 .subtitle,
 .muted {
   margin: 2px 0 0;
   font-size: 0.875rem;
-  color: #64748b;
+  color: var(--text-muted);
 }
 
 .grid-2 {
@@ -472,20 +704,6 @@ h1 {
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
   margin-bottom: 12px;
-}
-
-.route-grid {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 10px;
-  align-items: end;
-  margin-bottom: 18px;
-}
-
-@media (max-width: 720px) {
-  .route-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 .grid-main {
@@ -507,16 +725,17 @@ h1 {
   gap: 6px;
   font-size: 0.875rem;
   font-weight: 500;
+  color: var(--text-body);
 }
 
 .field select,
-.field input,
-.search-input {
+.field input {
   padding: 8px 12px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   font-size: 0.9rem;
-  background: #ffffff;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
 }
 
 .btn-group {
@@ -530,12 +749,17 @@ h1 {
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--border-control);
   border-radius: 8px;
-  background: #f8fafc;
-  color: #0f172a;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
   cursor: pointer;
   font-size: 0.9rem;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn:hover {
+  background: var(--bg-hover);
 }
 
 .btn.small {
@@ -544,9 +768,9 @@ h1 {
 }
 
 .btn.active {
-  background: #0f172a;
-  border-color: #0f172a;
-  color: #ffffff;
+  background: var(--accent-bg);
+  border-color: var(--accent-bg);
+  color: var(--accent-text);
 }
 
 .results-head {
@@ -561,6 +785,7 @@ h1 {
 .results-head h2 {
   margin: 0;
   font-size: 1.05rem;
+  color: var(--text-primary);
 }
 
 .connections-list {
@@ -570,10 +795,10 @@ h1 {
 }
 
 .conn-card {
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 12px 14px;
-  background: #f8fafc;
+  background: var(--bg-subtle);
 }
 
 .conn-top {
@@ -586,62 +811,22 @@ h1 {
 .conn-times {
   font-size: 1.05rem;
   font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
 }
 
 .conn-meta {
   margin: 6px 0 0;
   font-size: 0.85rem;
-  color: #475569;
+  color: var(--text-secondary);
 }
 
 .badge {
-  background: #e0e7ff;
-  color: #3730a3;
+  background: var(--badge-bg);
+  color: var(--badge-text);
   font-weight: 700;
   font-size: 0.8rem;
   padding: 3px 8px;
   border-radius: 6px;
-}
-
-.stop-list {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
-  max-height: 440px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.stop-btn {
-  width: 100%;
-  text-align: left;
-  display: flex;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: #1e293b;
-  cursor: pointer;
-  font-size: 0.88rem;
-}
-
-.stop-btn:hover {
-  background: #f1f5f9;
-}
-
-.stop-btn.active {
-  background: #eff6ff;
-  border-color: #93c5fd;
-  color: #1d4ed8;
-  font-weight: 600;
-}
-
-.stop-order {
-  color: #64748b;
-  min-width: 24px;
 }
 
 .timetable-header {
@@ -665,13 +850,13 @@ h1 {
   gap: 14px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--bg-subtle);
 }
 
 .hour-label {
   font-weight: 700;
   min-width: 52px;
-  color: #334155;
+  color: var(--text-secondary);
 }
 
 .minute-badges {
@@ -683,8 +868,9 @@ h1 {
 .time-badge {
   padding: 4px 10px;
   border-radius: 6px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-control);
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
   font-size: 0.9rem;
 }
@@ -702,10 +888,15 @@ h1 {
 
 .full-table th,
 .full-table td {
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border-color);
   padding: 6px 10px;
   text-align: center;
   white-space: nowrap;
+}
+
+.full-table th {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
 }
 
 .full-table th:first-child,
@@ -714,12 +905,13 @@ h1 {
 }
 
 .highlighted-stop td {
-  background: #eff6ff;
+  background: var(--bg-active-stop);
+  color: var(--accent-stop-text);
   font-weight: 600;
 }
 
 .empty {
-  color: #64748b;
+  color: var(--text-muted);
   font-size: 0.9rem;
   padding: 12px 0;
 }

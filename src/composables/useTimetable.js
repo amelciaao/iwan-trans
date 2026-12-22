@@ -3,14 +3,67 @@ import { initialLinesData } from '../data/lines';
 
 const DAY_KEYS = ['weekdays', 'saturday', 'sunday_holidays'];
 
+function getTodayIsoDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// Stałe dni ustawowo wolne w Polsce (MM-DD) – można rozszerzyć o święta ruchome
+const FIXED_POLISH_HOLIDAYS = new Set([
+  '01-01', // Nowy Rok
+  '01-06', // Trzech Króli
+  '05-01', // Święto Pracy
+  '05-03', // Święto Konstytucji 3 Maja
+  '08-15', // Wniebowzięcie NMP
+  '11-01', // Wszystkich Świętych
+  '11-11', // Święto Niepodległości
+  '12-25', // Boże Narodzenie (pierwszy dzień)
+  '12-26', // Boże Narodzenie (drugi dzień)
+]);
+
+export function detectDayTypeFromDate(isoDateStr) {
+  if (!isoDateStr || typeof isoDateStr !== 'string') {
+    return 'weekdays';
+  }
+  const [y, m, d] = isoDateStr.split('-').map(Number);
+  if (!y || !m || !d) return 'weekdays';
+
+  const dateObj = new Date(y, m - 1, d);
+  const dayOfWeek = dateObj.getDay(); // 0 = ndz, 6 = sob
+  const mmdd = `${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+  if (dayOfWeek === 0 || FIXED_POLISH_HOLIDAYS.has(mmdd)) {
+    return 'sunday_holidays';
+  }
+  if (dayOfWeek === 6) {
+    return 'saturday';
+  }
+  return 'weekdays';
+}
+
 export function useTimetable() {
   const lines = ref(initialLinesData);
 
+  const selectedDate = ref(getTodayIsoDate());
   const selectedLineId = ref(lines.value[0]?.line?.id ?? 'L1');
   const selectedDirectionId = ref('');
-  const selectedDayType = ref('weekdays');
+  const selectedDayType = ref(detectDayTypeFromDate(selectedDate.value));
   const stopSearch = ref('');
   const selectedStopId = ref(null);
+
+  // Gdy zmienia się data, automatycznie dopasuj typ rozkładu
+  watch(selectedDate, (newDate) => {
+    const detected = detectDayTypeFromDate(newDate);
+    const availableKeys = availableDays.value.map((d) => d.key);
+    if (availableKeys.includes(detected)) {
+      selectedDayType.value = detected;
+    } else if (availableKeys.length) {
+      selectedDayType.value = availableKeys[0];
+    }
+  });
 
   const currentLineEntry = computed(() => {
     return (
@@ -22,9 +75,14 @@ export function useTimetable() {
 
   const currentLine = computed(() => currentLineEntry.value?.line ?? null);
 
+  const isTimetableValidForDate = computed(() => {
+    const validFrom = currentLine.value?.valid_from;
+    if (!validFrom || !selectedDate.value) return true;
+    return selectedDate.value >= validFrom;
+  });
+
   const directions = computed(() => currentLine.value?.directions ?? []);
 
-  // Gdy zmienia się linia, ustaw pierwszy dostępny kierunek
   watch(
     directions,
     (newDirections) => {
@@ -51,7 +109,6 @@ export function useTimetable() {
     );
   });
 
-  // Gdy zmienia się kierunek, zresetuj wybrany przystanek
   watch(currentDirection, (dir) => {
     const stops = dir?.stops ?? [];
     if (!stops.length) {
@@ -75,7 +132,10 @@ export function useTimetable() {
 
   watch(availableDays, (days) => {
     if (days.length && !days.some((d) => d.key === selectedDayType.value)) {
-      selectedDayType.value = days[0].key;
+      const detected = detectDayTypeFromDate(selectedDate.value);
+      selectedDayType.value = days.some((d) => d.key === detected)
+        ? detected
+        : days[0].key;
     }
   });
 
@@ -101,7 +161,6 @@ export function useTimetable() {
     return currentDirection.value?.timetables?.[selectedDayType.value] ?? null;
   });
 
-  // Lista odjazdów na wybranym przystanku w wybranym dniu
   const stopDepartures = computed(() => {
     const idx = currentStopIndex.value;
     const trips = currentTimetable.value?.trips ?? [];
@@ -117,7 +176,6 @@ export function useTimetable() {
       .filter((entry) => Boolean(entry.time));
   });
 
-  // Godziny pogrupowane według godziny (np. "05": ["05:05", "05:32"])
   const departuresByHour = computed(() => {
     const grouped = new Map();
     for (const item of stopDepartures.value) {
@@ -133,9 +191,17 @@ export function useTimetable() {
     }));
   });
 
+  function resetToToday() {
+    selectedDate.value = getTodayIsoDate();
+    selectedDayType.value = detectDayTypeFromDate(selectedDate.value);
+  }
+
   return {
     lines,
     operatorName: computed(() => currentLineEntry.value?.operator ?? ''),
+    selectedDate,
+    isTimetableValidForDate,
+    resetToToday,
     selectedLineId,
     selectedDirectionId,
     selectedDayType,
