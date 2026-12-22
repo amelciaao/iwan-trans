@@ -1,5 +1,16 @@
-# Vue 3 + Vite
+# Transport Publiczny Gminy Iwanowice (Linie L1–L3)
 
-This template should help get you started developing with Vue 3 in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+Nieoficjalna aplikacja webowa w **Vue 3 + Vite** prezentująca rozkłady jazdy oraz wyszukiwarkę bezpośrednich połączeń dla linii L1–L3 Gminy Iwanowice.
 
-Learn more about IDE Support for Vue in the [Vue Docs Scaling up Guide](https://vuejs.org/guide/scaling-up/tooling.html#ide-support).
+## Funkcje
+- **Wyszukiwarka połączeń** z wyborem linii, dnia tygodnia, godziny odjazdu oraz komponentem wyboru przystanków (`RouteStopSelector`) z filtrowaniem na żywo.
+- **Rozkłady jazdy** według linii, kierunku, dnia tygodnia oraz wybranego przystanku (`StopPicker`) lub pełnej trasy.
+- **Automatyczne wykrywanie typu dnia** na podstawie wybranej daty oraz weryfikacja daty obowiązywania rozkładu (`valid_from`).
+- **Motywy kolorystyczne**: *Dzień*, *Noc* oraz *Auto* (zgodnie z ustawieniami systemu i zapisem w `localStorage`).
+- **Easter egg z petycją** (`PetitionEasterEgg`) przy braku połączeń, generujący wiadomość `mailto:` na adres `sekretariat@iwanowice.pl`.
+
+## Uruchomienie lokalne
+```bash
+npm install
+npm run dev
+```
